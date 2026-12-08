@@ -50,52 +50,60 @@ class Queries(object):
                                   json={"query": generated_query})
                 return r.json()
 
+    
     async def query_rest(self, path: str, params: Optional[Dict] = None) -> Dict:
-        """
-        Make a request to the REST API
-        :param path: API path to query
-        :param params: Query parameters to be passed to the API
-        :return: deserialized REST JSON output
-        """
-
-        for _ in range(60):
-            headers = {
-                "Authorization": f"token {self.access_token}",
-            }
-            if params is None:
-                params = dict()
-            if path.startswith("/"):
-                path = path[1:]
+        """Make a request to the GitHub REST API with proper error handling."""
+    
+        if path.startswith("/"):
+            path = path[1:]
+    
+        url = f"https://api.github.com/{path}"
+        headers = {
+            "Authorization": f"Bearer {self.access_token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+    
+        for attempt in range(10):
             try:
                 async with self.semaphore:
-                    r = await self.session.get(f"https://api.github.com/{path}",
-                                               headers=headers,
-                                               params=tuple(params.items()))
-                if r.status == 202:
-                    # print(f"{path} returned 202. Retrying...")
-                    print(f"A path returned 202. Retrying...")
-                    await asyncio.sleep(2)
-                    continue
+                    async with self.session.get(
+                        url,
+                        headers=headers,
+                        params=params,
+                        timeout=aiohttp.ClientTimeout(total=30)
+                    ) as response:
+    
+                        if response.status == 202:
+                            delay = min(2 ** attempt, 30)
+                            print(f"GitHub is calculating stats for {path}. "
+                                  f"Retrying in {delay}s...")
+                            await asyncio.sleep(delay)
+                            continue
+    
+                        if response.status == 403 or response.status == 429:
+                            body = await response.text()
+                            print(f"GitHub API rate limit/permission error "
+                                  f"({response.status}): {body[:500]}")
+                            raise RuntimeError("GitHub API access denied or rate limited")
+    
+                        if response.status != 200:
+                            body = await response.text()
+                            raise RuntimeError(
+                                f"GitHub API returned {response.status} "
+                                f"for {path}: {body[:500]}"
+                            )
+    
+                        return await response.json()
+    
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                print(f"Request failed for {path}: {type(e).__name__}: {e}")
+                if attempt == 9:
+                    raise
+                await asyncio.sleep(min(2 ** attempt, 30))
+    
+        raise TimeoutError(f"GitHub statistics were not ready: {path}")
 
-                result = await r.json()
-                if result is not None:
-                    return result
-            except:
-                print("aiohttp failed for rest query")
-                # Fall back on non-async requests
-                async with self.semaphore:
-                    r = requests.get(f"https://api.github.com/{path}",
-                                     headers=headers,
-                                     params=tuple(params.items()))
-                    if r.status_code == 202:
-                        print(f"A path returned 202. Retrying...")
-                        await asyncio.sleep(2)
-                        continue
-                    elif r.status_code == 200:
-                        return r.json()
-        # print(f"There were too many 202s. Data for {path} will be incomplete.")
-        print("There were too many 202s. Data for this repository will be incomplete.")
-        return dict()
 
     @staticmethod
     def repos_overview(contrib_cursor: Optional[str] = None,
