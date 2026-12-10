@@ -74,27 +74,32 @@ class Queries(object):
                         timeout=aiohttp.ClientTimeout(total=30)
                     ) as response:
     
-                        if response.status == 202:
-                            delay = min(2 ** attempt, 30)
-                            print(f"GitHub is calculating stats for {path}. "
-                                  f"Retrying in {delay}s...")
-                            await asyncio.sleep(delay)
-                            continue
+                        status = response.status
+                        body = await response.text()
     
-                        if response.status == 403 or response.status == 429:
-                            body = await response.text()
-                            print(f"GitHub API rate limit/permission error "
-                                  f"({response.status}): {body[:500]}")
-                            raise RuntimeError("GitHub API access denied or rate limited")
+                if status == 204:
+                    return {}
     
-                        if response.status != 200:
-                            body = await response.text()
-                            raise RuntimeError(
-                                f"GitHub API returned {response.status} "
-                                f"for {path}: {body[:500]}"
-                            )
+                if status == 202:
+                    delay = min(2 ** attempt, 30)
+                    print(f"GitHub is calculating stats for {path}. "
+                          f"Retrying in {delay}s...")
+                    await asyncio.sleep(delay)
+                    continue
     
-                        return await response.json()
+                if status in (403, 429):
+                    raise RuntimeError(
+                        f"GitHub API permission/rate-limit error "
+                        f"({status}) for {path}: {body[:500]}"
+                    )
+    
+                if status != 200:
+                    raise RuntimeError(
+                        f"GitHub API returned {status} for {path}: {body[:500]}"
+                    )
+    
+                import json
+                return json.loads(body)
     
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 print(f"Request failed for {path}: {type(e).__name__}: {e}")
@@ -103,7 +108,6 @@ class Queries(object):
                 await asyncio.sleep(min(2 ** attempt, 30))
     
         raise TimeoutError(f"GitHub statistics were not ready: {path}")
-
 
     @staticmethod
     def repos_overview(contrib_cursor: Optional[str] = None,
